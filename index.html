@@ -1,0 +1,637 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CTB 指挥大屏 · 房间总览</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: { sans: ['"JetBrains Mono"', '"Noto Sans SC"', 'system-ui', 'sans-serif'] },
+          boxShadow: {
+            glow: '0 0 24px rgba(34, 211, 238, 0.15)',
+            card: '0 4px 24px rgba(0,0,0,0.35)'
+          }
+        }
+      }
+    };
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    @keyframes pulse-soft {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.55; }
+    }
+    .led-pulse { animation: pulse-soft 2s ease-in-out infinite; }
+    .drawer-enter { transform: translateX(100%); }
+    .drawer-open { transform: translateX(0); }
+  </style>
+</head>
+<body class="min-h-screen bg-[#060a12] text-slate-200 font-sans antialiased selection:bg-cyan-500/30">
+  <div class="fixed inset-0 pointer-events-none overflow-hidden">
+    <div class="absolute -top-40 -right-40 w-[480px] h-[480px] rounded-full bg-cyan-500/10 blur-[100px]"></div>
+    <div class="absolute bottom-0 -left-20 w-[360px] h-[360px] rounded-full bg-indigo-600/10 blur-[90px]"></div>
+  </div>
+
+  <div id="toastHost" class="fixed top-4 right-4 z-[60] flex flex-col gap-2 pointer-events-none"></div>
+
+  <div class="relative z-10 max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-8">
+    <header class="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4 mb-8">
+      <div>
+        <p class="text-cyan-400/90 text-xs font-mono tracking-[0.2em] uppercase mb-1">CTB Live Command</p>
+        <h1 class="text-2xl sm:text-3xl font-bold text-white tracking-tight">评委现场 · 指挥大屏</h1>
+        <p class="text-slate-500 text-sm mt-2 max-w-xl">20 个房间实时进度。状态灯：绿=全提交且无分歧，黄=部分提交，红=异常【求助/未提交/分歧（评委总分标准差 <span class="text-red-300/90">&gt; 5.0</span>）】。点击卡片打开干预面板。</p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2 sm:gap-3">
+        <span class="text-xs text-slate-500 font-mono" id="clock"></span>
+        <button type="button" id="btnExportCsv"
+          class="rounded-lg border border-sky-500/40 bg-sky-950/40 px-3 py-2 text-sm font-medium text-sky-200 hover:bg-sky-900/45 transition">
+          导出成绩 CSV
+        </button>
+        <a href="judge.html" target="_blank" rel="noopener"
+          class="rounded-lg border border-slate-600 bg-slate-900/60 px-3 py-2 text-sm font-medium text-slate-300 hover:border-slate-500 transition">评委端</a>
+        <button type="button" id="btnSim"
+          class="rounded-lg border border-cyan-500/40 bg-cyan-950/40 px-3 py-2 text-sm font-medium text-cyan-300 hover:bg-cyan-900/50 transition">
+          随机刷新演示数据
+        </button>
+      </div>
+    </header>
+
+    <div id="grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5 gap-4"></div>
+  </div>
+
+  <!-- Drawer -->
+  <div id="drawerBackdrop" class="fixed inset-0 z-40 bg-black/55 opacity-0 pointer-events-none transition-opacity duration-300" aria-hidden="true"></div>
+  <aside id="drawer"
+    class="fixed top-0 right-0 z-50 h-full w-full max-w-lg translate-x-full border-l border-slate-700/90 bg-[#0a101c] shadow-2xl transition-transform duration-300 ease-out flex flex-col">
+    <div class="flex items-start justify-between gap-3 p-4 border-b border-slate-800 shrink-0">
+      <div>
+        <p class="text-[10px] font-mono text-slate-500 uppercase tracking-widest">干预面板</p>
+        <h2 id="drawerTitle" class="text-xl font-semibold text-white mt-1">—</h2>
+        <p id="drawerSub" class="text-xs text-slate-500 font-mono mt-1">—</p>
+      </div>
+      <button type="button" id="drawerClose" class="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-white transition text-lg leading-none" aria-label="关闭">&times;</button>
+    </div>
+
+    <div class="flex-1 overflow-y-auto p-4 space-y-4">
+      <div class="rounded-xl border border-slate-800 bg-slate-900/50 p-3 text-xs font-mono space-y-1">
+        <p class="text-slate-500">8 评委总分标准差（前端模拟）</p>
+        <p id="drawerStd" class="text-cyan-300 text-sm">σ = —</p>
+        <p id="drawerDivHint" class="text-red-400 hidden">已超过阈值 5.0，建议介入复核。</p>
+      </div>
+
+      <div class="overflow-x-auto rounded-xl border border-slate-800">
+        <table class="w-full text-xs font-mono min-w-[520px]">
+          <thead>
+            <tr class="bg-slate-900/80 text-slate-400">
+              <th class="text-left px-3 py-2 sticky left-0 bg-slate-900/95 z-[1] border-r border-slate-800">维度 \\ 评委</th>
+              <th class="px-2 py-2 text-center">评委1</th>
+              <th class="px-2 py-2 text-center">评委2</th>
+              <th class="px-2 py-2 text-center">评委3</th>
+              <th class="px-2 py-2 text-center">评委4</th>
+              <th class="px-2 py-2 text-center">评委5</th>
+              <th class="px-2 py-2 text-center">评委6</th>
+              <th class="px-2 py-2 text-center">评委7</th>
+              <th class="px-2 py-2 text-center">评委8</th>
+            </tr>
+          </thead>
+          <tbody id="drawerMatrixBody"></tbody>
+        </table>
+      </div>
+
+      <div class="rounded-xl border border-slate-700/80 bg-gradient-to-br from-slate-900/80 to-slate-950 p-4">
+        <p class="text-[10px] uppercase tracking-wider text-slate-500 mb-1">去最高最低后 · 平均总分</p>
+        <p id="drawerTrimmed" class="text-2xl font-bold text-white tabular-nums">—</p>
+        <p class="text-[11px] text-slate-500 mt-2">在 8 位评委总分中各去掉一个最高与一个最低，对剩余 6 个总分取算术平均。</p>
+      </div>
+    </div>
+
+    <div class="p-4 border-t border-slate-800 space-y-2 shrink-0 bg-[#060a12]/95 pb-[max(1rem,env(safe-area-inset-bottom))]">
+      <button type="button" id="btnReview"
+        class="w-full rounded-xl py-3 font-semibold text-slate-900 bg-amber-400 hover:bg-amber-300 transition">
+        发起评委复核
+      </button>
+      <button type="button" id="btnDispute"
+        class="w-full rounded-xl py-3 font-semibold border border-rose-500/50 text-rose-300 bg-rose-950/40 hover:bg-rose-900/50 transition">
+        标记为争议案例
+      </button>
+      <button type="button" id="btnUnlock"
+        class="w-full rounded-xl py-3 font-semibold border border-cyan-500/45 text-cyan-200 bg-cyan-950/40 hover:bg-cyan-900/50 transition">
+        解锁修改
+      </button>
+      <p id="drawerActionHint" class="text-[11px] text-slate-500 text-center min-h-[1rem]"></p>
+    </div>
+  </aside>
+
+  <div id="unlockModalBackdrop" class="hidden fixed inset-0 z-[70] bg-black/60"></div>
+  <div id="unlockModal" class="hidden fixed inset-0 z-[80] flex items-center justify-center px-4">
+    <div class="w-full max-w-sm rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl p-5">
+      <h3 class="text-base font-semibold text-white">工作人员解锁</h3>
+      <p class="text-xs text-slate-400 mt-1">请输入授权密码以进入修改模式。</p>
+      <input id="unlockPassword" type="password" placeholder="输入密码"
+        class="mt-4 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-cyan-500" />
+      <p id="unlockError" class="mt-2 text-xs text-rose-400 min-h-[1rem]"></p>
+      <div class="mt-3 flex gap-2">
+        <button type="button" id="btnUnlockCancel"
+          class="flex-1 rounded-lg border border-slate-700 py-2 text-sm text-slate-300 hover:bg-slate-800 transition">取消</button>
+        <button type="button" id="btnUnlockConfirm"
+          class="flex-1 rounded-lg bg-cyan-600 py-2 text-sm font-semibold text-white hover:bg-cyan-500 transition">确认解锁</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const ROOM_COUNT = 20;
+    const JUDGES = 8;
+    const DIMS = 4;
+    const DIM_LABELS = ['创新性', '研究深度', '表达展示', '社会价值'];
+    const STD_THRESHOLD = 5.0;
+    const STORAGE_DISPUTED = 'ctb_disputed_records';
+    const halls = Array.from({ length: ROOM_COUNT }, (_, i) => `Hall ${String.fromCharCode(65 + i)}`);
+
+    const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('ctb-scoring') : null;
+
+    function judgeTotals(matrix) {
+      return matrix.map((row) => row.reduce((a, b) => a + b, 0));
+    }
+
+    function stdDevPopulation(values) {
+      const n = values.length;
+      if (n === 0) return 0;
+      const mean = values.reduce((a, b) => a + b, 0) / n;
+      const variance = values.reduce((s, x) => s + (x - mean) ** 2, 0) / n;
+      return Math.sqrt(variance);
+    }
+
+    function trimmedMeanOfTotals(totals) {
+      if (totals.length < 3) return null;
+      const s = [...totals].sort((a, b) => a - b);
+      const inner = s.slice(1, -1);
+      return inner.reduce((a, b) => a + b, 0) / inner.length;
+    }
+
+    function dimensionAverages(matrix) {
+      return DIM_LABELS.map((_, di) => {
+        const sum = matrix.reduce((s, row) => s + row[di], 0);
+        return sum / JUDGES;
+      });
+    }
+
+    /** 竞赛排名：同分同名次，下一名次跳过并列人数 */
+    function competitionRanks(finalScores) {
+      const indexed = finalScores.map((s, i) => ({ s, i }));
+      indexed.sort((a, b) => b.s - a.s);
+      const ranks = new Array(finalScores.length);
+      let pos = 0;
+      while (pos < indexed.length) {
+        let j = pos;
+        while (j < indexed.length && indexed[j].s === indexed[pos].s) j++;
+        const rank = pos + 1;
+        for (let k = pos; k < j; k++) ranks[indexed[k].i] = rank;
+        pos = j;
+      }
+      return ranks;
+    }
+
+    function escapeCsvCell(val) {
+      const s = val === null || val === undefined ? '' : String(val);
+      if (/[",\r\n\u2028\u2029]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+      return s;
+    }
+
+    /** 多数房间：各评委分数围绕锚点小幅波动，使总分 σ 通常 &lt; 5；少数注入高分歧用于演示红灯。 */
+    function generateScoreMatrix() {
+      const injectHighVariance = Math.random() < 0.16;
+      if (injectHighVariance) {
+        const m = Array.from({ length: JUDGES }, () =>
+          Array.from({ length: DIMS }, () => Math.floor(Math.random() * 26))
+        );
+        m[0] = [25, 25, 24, 25];
+        m[1] = [3, 4, 2, 5];
+        m[2] = m[2].map((v) => Math.min(25, v + 10));
+        return m;
+      }
+      const anchor = Array.from({ length: DIMS }, () => 7 + Math.floor(Math.random() * 14));
+      return Array.from({ length: JUDGES }, () =>
+        anchor.map((a) => {
+          const jitter = Math.floor(Math.random() * 7) - 3;
+          return Math.max(0, Math.min(25, a + jitter));
+        })
+      );
+    }
+
+    function scoreMetrics(matrix) {
+      const totals = judgeTotals(matrix);
+      const std = stdDevPopulation(totals);
+      const divergent = std > STD_THRESHOLD;
+      const trimmed = trimmedMeanOfTotals(totals);
+      return { totals, std, divergent, trimmed };
+    }
+
+    function randomSubmissionMask() {
+      const r = Math.random();
+      if (r < 0.22) return Array.from({ length: JUDGES }, () => true);
+      if (r < 0.34) return Array.from({ length: JUDGES }, () => false);
+      return Array.from({ length: JUDGES }, () => Math.random() > 0.48);
+    }
+
+    function randomRoomState() {
+      const currentTeam = 1 + Math.floor(Math.random() * 50);
+      const submitted = randomSubmissionMask();
+      const help = Math.random() < 0.08;
+      const scoreMatrix = generateScoreMatrix();
+      const { std, divergent, totals, trimmed } = scoreMetrics(scoreMatrix);
+      const count = submitted.filter(Boolean).length;
+      let status = 'yellow';
+      if (help || count === 0 || divergent) status = 'red';
+      else if (count === JUDGES) status = 'green';
+      else status = 'yellow';
+      return { currentTeam, submitted, count, help, status, scoreMatrix, stdDev: std, scoreDivergent: divergent, judgeTotals: totals, trimmedMean: trimmed };
+    }
+
+    function loadDisputed() {
+      try {
+        const raw = localStorage.getItem(STORAGE_DISPUTED);
+        if (!raw) return [];
+        const arr = JSON.parse(raw);
+        return Array.isArray(arr) ? arr : [];
+      } catch {
+        return [];
+      }
+    }
+
+    function saveDisputed(list) {
+      localStorage.setItem(STORAGE_DISPUTED, JSON.stringify(list));
+    }
+
+    let disputedRecords = loadDisputed();
+
+    function isTeamDisputed(roomId, teamId) {
+      return disputedRecords.some((r) => r.roomId === roomId && r.teamId === teamId);
+    }
+
+    function buildRooms() {
+      return halls.map((name, idx) => {
+        const s = randomRoomState();
+        return {
+          id: idx + 1,
+          name,
+          progressCurrent: s.currentTeam,
+          progressTotal: 50,
+          judgeCount: JUDGES,
+          submittedMask: s.submitted,
+          submittedCount: s.count,
+          help: s.help,
+          status: s.status,
+          scoreMatrix: s.scoreMatrix,
+          stdDev: s.stdDev,
+          scoreDivergent: s.scoreDivergent,
+          judgeTotals: s.judgeTotals,
+          trimmedMean: s.trimmedMean
+        };
+      });
+    }
+
+    let rooms = buildRooms();
+
+    const statusMeta = {
+      green: { label: '全提交', ring: 'shadow-[0_0_12px_rgba(34,197,94,0.55)]', bg: 'bg-emerald-500', text: 'text-emerald-400' },
+      yellow: { label: '部分提交', ring: 'shadow-[0_0_10px_rgba(234,179,8,0.45)]', bg: 'bg-amber-400', text: 'text-amber-300' },
+      red: { label: '异常', ring: 'shadow-[0_0_14px_rgba(248,113,113,0.55)]', bg: 'bg-red-500', text: 'text-red-400' }
+    };
+
+    function recomputeStatus(room) {
+      const m = scoreMetrics(room.scoreMatrix);
+      room.stdDev = m.std;
+      room.scoreDivergent = m.divergent;
+      room.judgeTotals = m.totals;
+      room.trimmedMean = m.trimmed;
+      if (room.help || room.submittedCount === 0 || room.scoreDivergent) return 'red';
+      if (room.submittedCount === room.judgeCount) return 'green';
+      return 'yellow';
+    }
+
+    function redReasonLabel(room) {
+      if (room.help) return '求助';
+      if (room.submittedCount === 0) return '未提交';
+      if (room.scoreDivergent) return '分歧';
+      return '异常';
+    }
+
+    function randomizeDemo() {
+      disputedRecords = loadDisputed();
+      rooms = rooms.map((r) => {
+        const s = randomRoomState();
+        return {
+          ...r,
+          progressCurrent: s.currentTeam,
+          submittedMask: s.submitted,
+          submittedCount: s.count,
+          help: s.help,
+          scoreMatrix: s.scoreMatrix,
+          stdDev: s.stdDev,
+          scoreDivergent: s.scoreDivergent,
+          judgeTotals: s.judgeTotals,
+          trimmedMean: s.trimmedMean,
+          status: s.status
+        };
+      });
+      render();
+    }
+
+    let drawerRoomIndex = null;
+
+    function openDrawer(index) {
+      drawerRoomIndex = index;
+      const room = rooms[index];
+      const backdrop = document.getElementById('drawerBackdrop');
+      const drawer = document.getElementById('drawer');
+      document.getElementById('drawerTitle').textContent = room.name;
+      document.getElementById('drawerSub').textContent = `ROOM ${String(room.id).padStart(2, '0')} · 当前小队 ${room.progressCurrent} / ${room.progressTotal}`;
+      const stdEl = document.getElementById('drawerStd');
+      stdEl.textContent = `σ = ${room.stdDev.toFixed(2)}（阈值 ${STD_THRESHOLD}）`;
+      const divHint = document.getElementById('drawerDivHint');
+      divHint.classList.toggle('hidden', !room.scoreDivergent);
+      stdEl.className = room.scoreDivergent ? 'text-red-400 text-sm' : 'text-cyan-300 text-sm';
+
+      const tbody = document.getElementById('drawerMatrixBody');
+      tbody.innerHTML = DIM_LABELS.map((label, di) => {
+        const cells = room.scoreMatrix.map((row) => `<td class="px-2 py-2 text-center text-slate-200 tabular-nums border-t border-slate-800">${row[di]}</td>`).join('');
+        return `<tr class="bg-slate-950/40">
+          <th class="text-left px-3 py-2 sticky left-0 bg-slate-950/90 z-[1] border-r border-slate-800 text-slate-300 font-medium">${label}</th>${cells}
+        </tr>`;
+      }).join('');
+
+      const trimEl = document.getElementById('drawerTrimmed');
+      trimEl.textContent = room.trimmedMean != null ? room.trimmedMean.toFixed(2) : '—';
+
+      document.getElementById('drawerActionHint').textContent = isTeamDisputed(room.id, room.progressCurrent)
+        ? '本小队已标记为争议记录（导出将附带 DISPUTED）'
+        : '';
+
+      backdrop.classList.remove('opacity-0', 'pointer-events-none');
+      drawer.classList.remove('translate-x-full');
+    }
+
+    function closeDrawer() {
+      drawerRoomIndex = null;
+      const backdrop = document.getElementById('drawerBackdrop');
+      const drawer = document.getElementById('drawer');
+      backdrop.classList.add('opacity-0', 'pointer-events-none');
+      drawer.classList.add('translate-x-full');
+    }
+
+    function showToast(msg, tone = 'slate') {
+      const host = document.getElementById('toastHost');
+      const t = document.createElement('div');
+      const colors = {
+        slate: 'bg-slate-800 text-slate-100 border-slate-600',
+        amber: 'bg-amber-950/95 text-amber-100 border-amber-600/50',
+        emerald: 'bg-emerald-950/95 text-emerald-100 border-emerald-600/50'
+      };
+      t.className = `pointer-events-auto max-w-sm rounded-lg border px-4 py-3 text-sm shadow-lg ${colors[tone] || colors.slate}`;
+      t.textContent = msg;
+      host.appendChild(t);
+      setTimeout(() => {
+        t.classList.add('opacity-0', 'translate-x-2', 'transition-all', 'duration-300');
+        setTimeout(() => t.remove(), 320);
+      }, 3200);
+    }
+
+    function openUnlockModal() {
+      document.getElementById('unlockModal').classList.remove('hidden');
+      document.getElementById('unlockModalBackdrop').classList.remove('hidden');
+      document.getElementById('unlockPassword').value = '';
+      document.getElementById('unlockError').textContent = '';
+    }
+
+    function closeUnlockModal() {
+      document.getElementById('unlockModal').classList.add('hidden');
+      document.getElementById('unlockModalBackdrop').classList.add('hidden');
+    }
+
+    function cardHTML(room, index) {
+      const pct = Math.min(100, (room.progressCurrent / room.progressTotal) * 100);
+      const meta = statusMeta[room.status];
+      const judgesRow = room.submittedMask
+        .map((ok, i) => `
+          <span class="inline-flex w-2 h-2 rounded-full ${ok ? 'bg-emerald-400/90' : 'bg-slate-600'}" title="评委 ${i + 1}"></span>
+        `).join('');
+
+      const divergentBadge = room.scoreDivergent
+        ? `<span class="inline-flex items-center gap-1 mt-2 rounded-md bg-red-950/80 border border-red-500/40 px-2 py-0.5 text-[10px] font-medium text-red-300">评分分歧过大</span>`
+        : '';
+
+      const disputed = isTeamDisputed(room.id, room.progressCurrent);
+      const disputedBadge = disputed
+        ? `<span class="inline-flex mt-1 rounded-md bg-rose-950/70 border border-rose-500/35 px-2 py-0.5 text-[10px] text-rose-200">争议记录 · 导出标识 DISPUTED</span>`
+        : '';
+
+      const redTag = room.status === 'red'
+        ? `<span class="text-[9px] font-mono text-red-300/90">（${redReasonLabel(room)}）</span>`
+        : '';
+
+      const cardBorder = room.scoreDivergent
+        ? 'border-red-500/50 ring-1 ring-red-500/25'
+        : 'border-slate-700/80';
+
+      return `
+        <article data-room-index="${index}" class="room-card cursor-pointer group relative rounded-2xl border ${cardBorder} bg-gradient-to-br from-slate-900/90 to-slate-950/95 p-4 shadow-card hover:border-cyan-500/35 transition duration-300">
+          <div class="absolute inset-0 rounded-2xl opacity-0 group-hover:opacity-100 transition duration-500 bg-gradient-to-br from-cyan-500/5 to-transparent pointer-events-none"></div>
+          <div class="relative flex items-start justify-between gap-2">
+            <div>
+              <p class="text-[10px] font-mono text-slate-500 uppercase tracking-widest">ROOM ${String(room.id).padStart(2, '0')}</p>
+              <h2 class="text-lg font-semibold text-white mt-0.5">${room.name}</h2>
+              ${divergentBadge}
+              ${disputedBadge}
+            </div>
+            <div class="flex flex-col items-end gap-1">
+              <span class="flex h-3 w-3 rounded-full ${meta.bg} ${room.status === 'yellow' ? 'led-pulse' : ''} ${meta.ring}" title="${meta.label}"></span>
+              <span class="text-[10px] font-mono ${meta.text}">${meta.label} ${redTag}</span>
+            </div>
+          </div>
+
+          <div class="relative mt-4 space-y-2">
+            <div class="flex justify-between text-xs font-mono text-slate-400">
+              <span>进度</span>
+              <span class="text-cyan-200/90">${room.progressCurrent} / ${room.progressTotal}</span>
+            </div>
+            <div class="h-2 rounded-full bg-slate-800 overflow-hidden border border-slate-700/50">
+              <div class="h-full rounded-full bg-gradient-to-r from-cyan-600 to-emerald-500 transition-all duration-500" style="width:${pct}%"></div>
+            </div>
+            <p class="text-[10px] font-mono text-slate-500">总分标准差 σ=${room.stdDev.toFixed(2)}</p>
+          </div>
+
+          <div class="relative mt-4 pt-3 border-t border-slate-800/80">
+            <p class="text-[10px] text-slate-500 uppercase tracking-wider mb-2">8 位评委提交</p>
+            <div class="flex flex-wrap gap-1.5">${judgesRow}</div>
+            <p class="text-[11px] text-slate-500 mt-2 font-mono">${room.submittedCount}/${room.judgeCount} 已提交${room.help ? ' · <span class="text-red-400">求助信号</span>' : ''}</p>
+          </div>
+        </article>
+      `;
+    }
+
+    function render() {
+      disputedRecords = loadDisputed();
+      rooms.forEach((r) => {
+        r.status = recomputeStatus(r);
+      });
+      const grid = document.getElementById('grid');
+      grid.innerHTML = rooms.map((r, i) => cardHTML(r, i)).join('');
+      grid.querySelectorAll('.room-card').forEach((el) => {
+        el.addEventListener('click', () => openDrawer(Number(el.dataset.roomIndex)));
+      });
+
+      if (drawerRoomIndex != null && rooms[drawerRoomIndex]) {
+        openDrawer(drawerRoomIndex);
+      }
+    }
+
+    function tickClock() {
+      const now = new Date();
+      document.getElementById('clock').textContent =
+        now.toLocaleString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    }
+
+    document.getElementById('btnSim').addEventListener('click', randomizeDemo);
+
+    document.getElementById('drawerClose').addEventListener('click', closeDrawer);
+    document.getElementById('drawerBackdrop').addEventListener('click', closeDrawer);
+
+    document.getElementById('btnReview').addEventListener('click', () => {
+      if (drawerRoomIndex == null) return;
+      const room = rooms[drawerRoomIndex];
+      const text = '系统检测到评分差异较大，请确认你的评分是否无误';
+      const payload = {
+        type: 'review_prompt',
+        message: text,
+        roomId: room.id,
+        roomName: room.name,
+        teamId: room.progressCurrent,
+        ts: Date.now()
+      };
+      if (bc) bc.postMessage(payload);
+      try {
+        localStorage.setItem('ctb_review_prompt', JSON.stringify(payload));
+      } catch (_) {}
+      showToast('已向评委端广播复核提示（请打开评委页或另一标签页查看）', 'amber');
+      document.getElementById('drawerActionHint').textContent = '复核提示已发送（演示：BroadcastChannel + localStorage）';
+    });
+
+    document.getElementById('btnDispute').addEventListener('click', () => {
+      if (drawerRoomIndex == null) return;
+      const room = rooms[drawerRoomIndex];
+      const key = { roomId: room.id, teamId: room.progressCurrent };
+      if (disputedRecords.some((r) => r.roomId === key.roomId && r.teamId === key.teamId)) {
+        showToast('该小队已处于争议记录中', 'slate');
+        return;
+      }
+      disputedRecords.push({
+        roomId: room.id,
+        roomName: room.name,
+        teamId: room.progressCurrent,
+        exportFlag: 'DISPUTED',
+        markedAt: new Date().toISOString(),
+        note: '分数未修改；导出结果附带标识'
+      });
+      saveDisputed(disputedRecords);
+      showToast('已标记为争议案例（不修改分数）', 'emerald');
+      document.getElementById('drawerActionHint').textContent = '本小队已标记为争议记录（导出将附带 DISPUTED）';
+      render();
+    });
+
+    document.getElementById('btnUnlock').addEventListener('click', () => {
+      if (drawerRoomIndex == null) return;
+      openUnlockModal();
+    });
+    document.getElementById('btnUnlockCancel').addEventListener('click', closeUnlockModal);
+    document.getElementById('unlockModalBackdrop').addEventListener('click', closeUnlockModal);
+    document.getElementById('btnUnlockConfirm').addEventListener('click', () => {
+      const pwd = document.getElementById('unlockPassword').value;
+      if (pwd !== 'admin123') {
+        document.getElementById('unlockError').textContent = '密码错误，请重试。';
+        return;
+      }
+      const room = rooms[drawerRoomIndex];
+      console.log('[审计] 工作人员响应评委举手请求，进入修改模式。', {
+        roomId: room.id,
+        roomName: room.name,
+        teamId: room.progressCurrent,
+        ts: new Date().toISOString()
+      });
+      showToast('已授权进入修改模式（审计日志已记录）', 'amber');
+      document.getElementById('drawerActionHint').textContent = '工作人员已响应举手请求，允许进入修改模式。';
+      closeUnlockModal();
+    });
+
+    document.getElementById('btnExportCsv').addEventListener('click', () => {
+      disputedRecords = loadDisputed();
+      rooms.forEach((r) => {
+        r.status = recomputeStatus(r);
+      });
+
+      const finalScores = rooms.map((r) => (r.trimmedMean != null ? r.trimmedMean : 0));
+      const ranks = competitionRanks(finalScores);
+
+      const header = [
+        '房间号',
+        '小队编号',
+        '最终得分',
+        '排名',
+        '创新性均分',
+        '研究深度均分',
+        '表达展示均分',
+        '社会价值均分'
+      ];
+
+      const lines = [header.join(',')];
+      rooms.forEach((r, idx) => {
+        const dimAvg = dimensionAverages(r.scoreMatrix);
+        const row = [
+          r.name,
+          r.progressCurrent,
+          finalScores[idx].toFixed(2),
+          ranks[idx],
+          dimAvg[0].toFixed(2),
+          dimAvg[1].toFixed(2),
+          dimAvg[2].toFixed(2),
+          dimAvg[3].toFixed(2)
+        ].map(escapeCsvCell);
+        lines.push(row.join(','));
+      });
+
+      const csv = '\uFEFF' + lines.join('\r\n');
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `ctb-scores-${Date.now()}.csv`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      showToast('已下载成绩 CSV（UTF-8）', 'emerald');
+    });
+
+    setInterval(() => {
+      const idx = Math.floor(Math.random() * rooms.length);
+      const j = Math.floor(Math.random() * JUDGES);
+      const r = { ...rooms[idx], scoreMatrix: rooms[idx].scoreMatrix.map((row) => [...row]) };
+      const mask = [...r.submittedMask];
+      mask[j] = !mask[j];
+      r.submittedMask = mask;
+      r.submittedCount = mask.filter(Boolean).length;
+      if (Math.random() < 0.08) r.help = !r.help;
+      else if (r.submittedCount === JUDGES) r.help = false;
+      r.status = recomputeStatus(r);
+      rooms[idx] = r;
+      render();
+    }, 2200);
+
+    tickClock();
+    setInterval(tickClock, 1000);
+    render();
+  </script>
+</body>
+</html>
